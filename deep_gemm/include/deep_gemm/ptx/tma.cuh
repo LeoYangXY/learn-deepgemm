@@ -27,7 +27,8 @@ CUTLASS_DEVICE void tensor_map_replace_global_inner_dim_stride_in_smem(cute::Tma
 #if ((__CUDACC_VER_MAJOR__ > 12) or ((__CUDACC_VER_MAJOR__ == 12) and (__CUDACC_VER_MINOR__ >= 3)))
     asm volatile("tensormap.replace.tile.global_stride.shared::cta.b1024.b64 [%0], 0, %1;" :: "l"(smem_int_desc), "l"(new_stride));
 #else
-    DG_STATIC_ASSERT(false, "Invalid CUDA version");
+    // This function requires CUDA >= 12.3; used only by KGroupedContiguous GEMM
+    DG_DEVICE_ASSERT(false and "tensor_map_replace_global_inner_dim_stride requires CUDA >= 12.3");
 #endif
 }
 

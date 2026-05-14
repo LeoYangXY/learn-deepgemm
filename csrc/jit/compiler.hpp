@@ -179,13 +179,15 @@ class NVCCCompiler final: public Compiler {
         const auto [return_code, output] = call_external_command(command);
         DG_HOST_ASSERT(return_code == 0);
 
-        // The version should be at least 12.3, for the best performance with 12.9
+        // The version should be at least 12.1 for SM90, 12.3+ for SM100
         int major, minor;
         std::smatch match;
         DG_HOST_ASSERT(std::regex_search(output, match, std::regex(R"(release (\d+\.\d+))")));
         std::sscanf(match[1].str().c_str(), "%d.%d", &major, &minor);
-        DG_HOST_ASSERT((major > 12 or (major == 12 and minor >= 3)) and "NVCC version should be >= 12.3");
-        if (major == 12 and minor < 9)
+        DG_HOST_ASSERT((major > 12 or (major == 12 and minor >= 1)) and "NVCC version should be >= 12.1");
+        if (major == 12 and minor < 3)
+            printf("Warning: NVCC %d.%d detected. SM100 features need NVCC >= 12.3, SM90 OK.\n", major, minor);
+        else if (major == 12 and minor < 9)
             printf("Warning: please use at least NVCC 12.9 for the best DeepGEMM performance\n");
         return {major, minor};
     }

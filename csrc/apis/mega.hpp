@@ -8,6 +8,7 @@
 #endif
 #include "../jit/device_runtime.hpp"
 #include "../jit_kernels/impls/sm100_fp8_fp4_mega_moe.hpp"
+#include "../jit_kernels/impls/sm90_fp8_mega_moe.hpp"
 
 namespace deep_gemm::mega {
 
@@ -150,7 +151,8 @@ static void fp8_fp4_mega_moe(
     // Config checks
     const auto num_tokens = static_cast<int>(y.size(0));
     const auto [rm, rn, rk] = recipe;
-    DG_HOST_ASSERT(rm == 1 and rn == 1 and rk == 32);
+    const auto arch_major = device_runtime->get_arch_major();
+    DG_HOST_ASSERT(rm == 1 and rn == 1 and (rk == 32 or rk == 128));
     DG_HOST_ASSERT(activation == "swiglu");
 
     // Activation checks
@@ -161,23 +163,43 @@ static void fp8_fp4_mega_moe(
     // Tensor checks
     DG_HOST_ASSERT(get_major_type_ab(l1_weights) == cute::UMMA::Major::K);
     DG_HOST_ASSERT(get_major_type_ab(l2_weights) == cute::UMMA::Major::K);
-    const auto arch_major = device_runtime->get_arch_major();
-    const auto [num_experts_per_rank, intermediate_hidden_2, hidden] =
-        check_grouped_ab_fp8_fp4(l1_weights, cute::UMMA::Major::K, arch_major);
-    const auto [num_experts_per_rank_, hidden_, intermediate_hidden] =
-        check_grouped_ab_fp8_fp4(l2_weights, cute::UMMA::Major::K, arch_major);
+
+    int num_experts_per_rank, intermediate_hidden_2, hidden;
+    int num_experts_per_rank_, hidden_, intermediate_hidden;
+    if (arch_major >= 10) {
+        // SM100+: FP8 x FP4
+        auto [a, b, c] = check_grouped_ab_fp8_fp4(l1_weights, cute::UMMA::Major::K, arch_major);
+        num_experts_per_rank = a; intermediate_hidden_2 = b; hidden = c;
+        auto [d, e, f] = check_grouped_ab_fp8_fp4(l2_weights, cute::UMMA::Major::K, arch_major);
+        num_experts_per_rank_ = d; hidden_ = e; intermediate_hidden = f;
+    } else {
+        // SM90: FP8 x FP8, extract dimensions directly
+        num_experts_per_rank = static_cast<int>(l1_weights.size(0));
+        intermediate_hidden_2 = static_cast<int>(l1_weights.size(1));
+        hidden = static_cast<int>(l1_weights.size(2));
+        num_experts_per_rank_ = static_cast<int>(l2_weights.size(0));
+        hidden_ = static_cast<int>(l2_weights.size(1));
+        intermediate_hidden = static_cast<int>(l2_weights.size(2));
+    }
     DG_HOST_ASSERT(num_tokens <= num_max_tokens_per_rank);
     DG_HOST_ASSERT(num_experts_per_rank == num_experts_per_rank_);
     DG_HOST_ASSERT(hidden == hidden_);
     DG_HOST_ASSERT(intermediate_hidden_2 == 2 * intermediate_hidden);
     DG_HOST_ASSERT(l1_weights.is_contiguous() and l2_weights.is_contiguous());
 
-    // Check weight SF layout for UE8M0 packing, MN-major, and TMA alignment
-    constexpr int kGranMN = 1, kGranK = 32;
-    check_sf_layout(l1_weights_sf, intermediate_hidden * 2, hidden, kGranMN, kGranK,
-                    num_experts_per_rank, true, false, torch::kInt);
-    check_sf_layout(l2_weights_sf, hidden, intermediate_hidden, kGranMN, kGranK,
-                    num_experts_per_rank, true, false, torch::kInt);
+    // Check weight SF layout
+    if (arch_major >= 10) {
+        // SM100+: UE8M0 packing, MN-major, TMA alignment
+        constexpr int kGranMN = 1, kGranK = 32;
+        check_sf_layout(l1_weights_sf, intermediate_hidden * 2, hidden, kGranMN, kGranK,
+                        num_experts_per_rank, true, false, torch::kInt);
+        check_sf_layout(l2_weights_sf, hidden, intermediate_hidden, kGranMN, kGranK,
+                        num_experts_per_rank, true, false, torch::kInt);
+    } else {
+        // SM90: FP32 per-128-channel SF - just check basic shape
+        DG_HOST_ASSERT(l1_weights_sf.is_contiguous());
+        DG_HOST_ASSERT(l2_weights_sf.is_contiguous());
+    }
 
     // Check stats counter
     if (cumulative_local_expert_recv_stats.has_value()) {
@@ -214,6 +236,19 @@ static void fp8_fp4_mega_moe(
                                num_tokens, num_topk,
                                hidden, intermediate_hidden,
                                activation_clamp, fast_math);
+    } else if (arch_major == 9) {
+        sm90_fp8_mega_moe(y,
+                          l1_acts, l1_acts_sf,
+                          l2_acts, l2_acts_sf,
+                          l1_weights, l2_weights,
+                          l1_weights_sf, l2_weights_sf,
+                          cumulative_local_expert_recv_stats,
+                          sym_buffer_ptrs,
+                          rank_idx, num_max_tokens_per_rank,
+                          num_experts_per_rank,
+                          num_tokens, num_topk,
+                          hidden, intermediate_hidden,
+                          activation_clamp, fast_math);
     } else {
         DG_HOST_UNREACHABLE("Unsupported architecture");
     }

@@ -135,13 +135,23 @@ CUTLASS_DEVICE void st_shared(const void* ptr, uint32_t x, uint32_t y, uint32_t 
 }
 
 CUTLASS_DEVICE void st_shared(const __int128_t* ptr, __int128_t val) {
-    asm volatile("st.shared.b128 [%0], %1;" :: "l"(__cvta_generic_to_shared(ptr)), "q"(val));
+    // st.shared.b128 with __int128_t: split into two 64-bit stores
+    const auto* parts = reinterpret_cast<const uint64_t*>(&val);
+    auto smem_addr = __cvta_generic_to_shared(ptr);
+    asm volatile("st.shared.v2.u64 [%0], {%1, %2};" :: "l"(smem_addr), "l"(parts[0]), "l"(parts[1]));
 }
 
 CUTLASS_DEVICE void st_shared_bulk(void* smem_ptr, const uint32_t& num_bytes) {
-    // `size` must be 64-bit before PTX ISA 9.0
+#if defined(__CUDA_ARCH__) and (__CUDA_ARCH__ >= 1000)
+    // st.bulk is SM100+ only
     asm volatile("st.bulk.weak.shared::cta [%0], %1, 0;" ::
                  "l"(__cvta_generic_to_shared(smem_ptr)), "l"(static_cast<uint64_t>(num_bytes)));
+#else
+    // Fallback for SM90: zero shared memory with simple stores (no sync inside)
+    auto* p = reinterpret_cast<uint32_t*>(smem_ptr);
+    for (uint32_t i = 0; i < num_bytes / sizeof(uint32_t); ++i)
+        p[i] = 0;
+#endif
 }
 
 /// Global memory
